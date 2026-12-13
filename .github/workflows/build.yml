@@ -15,20 +15,21 @@ jobs:
 
       - name: 生成工程并编译
         run: |
-          set -uo pipefail
+          set +e
           xcodegen generate
           xcodebuild -project QingCeNative.xcodeproj -scheme QingCeNative \
             -configuration Release -sdk iphoneos \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            -quiet > build.log 2>&1
+            > build.log 2>&1
           RC=$?
-          grep -E "error:" build.log | head -30 | while IFS= read -r line; do
+          echo "===== xcodebuild RC=$RC ====="
+          grep -iE "error:|fatal error" build.log | head -40 | while IFS= read -r line; do
             echo "::error::${line}"
           done || true
           if [ $RC -ne 0 ]; then
-            echo "===== 编译失败，错误汇总 ====="
-            tail -120 build.log
+            echo "===== 编译日志尾部（真实错误在这里）====="
+            tail -200 build.log
             exit $RC
           fi
           APP="build/DerivedData/Build/Products/Release-iphoneos/QingCeNative.app"
