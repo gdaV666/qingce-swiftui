@@ -10,6 +10,50 @@ jobs:
       - name: 解压工程
         run: tar xzf qingce_source.tar.gz -C .
 
+      - name: 修复启动屏(全屏适配)
+        run: |
+          cat > QingCeNative/LaunchScreen.storyboard <<'STORYBOARD'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22154" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="01J-lp-oVM">
+              <dependencies>
+                  <deployment identifier="iOS"/>
+                  <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22130"/>
+                  <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+                  <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+              </dependencies>
+              <scenes>
+                  <scene sceneID="EHf-IW-A2E">
+                      <objects>
+                          <viewController id="01J-lp-oVM" sceneMemberID="viewController">
+                              <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
+                                  <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                                  <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                                  <color key="backgroundColor" red="0.98431372549019602" green="0.98039215686274506" blue="0.96862745098039216" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                  <viewLayoutGuide key="safeArea" id="6Tk-OE-BBY"/>
+                              </view>
+                          </viewController>
+                          <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                      </objects>
+                      <point key="canvasLocation" x="53" y="375"/>
+                  </scene>
+              </scenes>
+          </document>
+          STORYBOARD
+          python3 - <<'PY'
+          import plistlib
+          p='QingCeNative/Info.plist'
+          with open(p,'rb') as f: d=plistlib.load(f)
+          d.pop('UILaunchScreen',None)
+          d['UILaunchStoryboardName']='LaunchScreen'
+          with open(p,'wb') as f: plistlib.dump(d,f,fmt=plistlib.FMT_XML)
+          q='project.yml'
+          s=open(q).read()
+          if 'LaunchScreen.storyboard' not in s:
+              s=s.replace('    sources:\n','    sources:\n      - path: QingCeNative/LaunchScreen.storyboard\n        buildPhase: resources\n',1)
+              open(q,'w').write(s)
+          print('启动屏已改为 LaunchScreen.storyboard (全屏)')
+          PY
+
       - name: 安装 XcodeGen
         run: brew install xcodegen
 
