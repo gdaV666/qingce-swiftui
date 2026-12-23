@@ -64,6 +64,7 @@ jobs:
           xcodebuild -project QingCeNative.xcodeproj -scheme QingCeNative \
             -configuration Release -sdk iphoneos \
             -derivedDataPath build/DerivedData \
+            INFOPLIST_FILE=QingCeNative/Info.plist GENERATE_INFOPLIST_FILE=NO \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             > build.log 2>&1
           RC=$?
@@ -83,6 +84,38 @@ jobs:
             echo "::error::未找到 .app 编译产物"
             exit 1
           fi
+          echo "===== 强制合并自定义 Info.plist 键到最终产物 ====="
+          APP_PLIST="$APP/Info.plist" python3 - <<'PY'
+          import plistlib, os
+          src='QingCeNative/Info.plist'
+          dst=os.environ['APP_PLIST']
+          with open(src,'rb') as f: custom=plistlib.load(f)
+          with open(dst,'rb') as f: built=plistlib.load(f)
+          merged=0
+          for k,v in custom.items():
+              if isinstance(v,str) and '$(' in v:
+                  continue  # 保留 Xcode 已展开的构建变量键（可执行名/Bundle ID）
+              if built.get(k)!=v:
+                  built[k]=v; merged+=1
+          built.pop('UILaunchScreen', None)
+          with open(dst,'wb') as f: plistlib.dump(built,f,fmt=plistlib.FMT_XML)
+          print('  合并/修正 %d 个自定义键，最终共 %d 键' % (merged, len(built)))
+          PY
+          echo "===== 校验最终产物 Info.plist 关键键 ====="
+          for K in NSPhotoLibraryAddUsageDescription NSPhotoLibraryUsageDescription UILaunchStoryboardName; do
+            V=$(/usr/libexec/PlistBuddy -c "Print :$K" "$APP/Info.plist" 2>/dev/null || true)
+            if [ -z "$V" ]; then
+              echo "::error::最终 .app/Info.plist 缺少 $K（保存相册闪退 / 启动黑边）"
+              exit 1
+            fi
+            echo "  OK $K = $V"
+          done
+          REG=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDevelopmentRegion" "$APP/Info.plist" 2>/dev/null || true)
+          if [ "$REG" != "zh_CN" ]; then
+            echo "::error::最终 .app/Info.plist 的 CFBundleDevelopmentRegion 不是 zh_CN（当前 $REG），自定义键未生效"
+            exit 1
+          fi
+          echo "  OK CFBundleDevelopmentRegion = $REG"
           mkdir -p Payload && cp -R "$APP" Payload/
           zip -qr qingce_unsigned.ipa Payload
           SIZE=$(stat -f%z qingce_unsigned.ipa)
