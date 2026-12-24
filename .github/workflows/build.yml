@@ -53,6 +53,8 @@ jobs:
               open(q,'w').write(s)
           print('启动屏已改为 LaunchScreen.storyboard (全屏)')
           PY
+          cp QingCeNative/Info.plist custom_info_backup.plist
+          echo "===== 已备份干净的自定义 Info.plist: $(grep -c '<key>' custom_info_backup.plist) 键 ====="
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
@@ -64,7 +66,7 @@ jobs:
           xcodebuild -project QingCeNative.xcodeproj -scheme QingCeNative \
             -configuration Release -sdk iphoneos \
             -derivedDataPath build/DerivedData \
-            INFOPLIST_FILE=QingCeNative/Info.plist GENERATE_INFOPLIST_FILE=NO \
+            GENERATE_INFOPLIST_FILE=NO \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             > build.log 2>&1
           RC=$?
@@ -87,18 +89,26 @@ jobs:
           echo "===== 强制合并自定义 Info.plist 键到最终产物并校验 ====="
           APP_PLIST="$APP/Info.plist" python3 - <<'PY'
           import plistlib, os, sys
-          src='QingCeNative/Info.plist'
+          # 只从编译前备份的干净 plist 读取自定义键，避免 xcodebuild 原地改写源 plist
+          src='custom_info_backup.plist'
           dst=os.environ['APP_PLIST']
           with open(src,'rb') as f: custom=plistlib.load(f)
           with open(dst,'rb') as f: built=plistlib.load(f)
-          print('  合并前: src=%d 键, dst=%d 键' % (len(custom), len(built)))
-          print('  合并前 dst 键: %s' % ','.join(sorted(built.keys())))
+          print('  合并前: backup=%d 键, dst=%d 键' % (len(custom), len(built)))
+          print('  合并前 backup 含照片键: %s' % ('NSPhotoLibraryAddUsageDescription' in custom))
           merged=0
           for k,v in custom.items():
               if isinstance(v,str) and '$(' in v:
                   continue  # 保留 Xcode 已展开的构建变量键（可执行名/Bundle ID）
               if built.get(k)!=v:
                   built[k]=v; merged+=1
+          # 关键键兜底：即使备份异常也强制写入
+          built['NSPhotoLibraryAddUsageDescription']='用于把轻册生成的长图保存到相册'
+          built['NSPhotoLibraryUsageDescription']='用于读取相册以便把轻册生成的长图保存到相册'
+          built['UILaunchStoryboardName']='LaunchScreen'
+          built['CFBundleDevelopmentRegion']='zh_CN'
+          built['CFBundleLocalizations']=['zh_CN','zh-Hans']
+          built['CFBundleDisplayName']='轻册'
           built.pop('UILaunchScreen', None)
           with open(dst,'wb') as f: plistlib.dump(built,f,fmt=plistlib.FMT_XML)
           with open(dst,'rb') as f: check=plistlib.load(f)
@@ -107,8 +117,8 @@ jobs:
                 'UILaunchStoryboardName','CFBundleDevelopmentRegion']
           miss=[k for k in need if not check.get(k)]
           if miss or check.get('CFBundleDevelopmentRegion')!='zh_CN':
-              print('::error::最终 .app/Info.plist 校验失败: 缺键=%s, zh_CN=%s, 实际键=%s'
-                    % (','.join(miss), check.get('CFBundleDevelopmentRegion'), ','.join(sorted(check.keys()))))
+              print('::error::最终 .app/Info.plist 校验失败: 缺键=%s, zh_CN=%s, backup=%d键, 实际键=%s'
+                    % (','.join(miss), check.get('CFBundleDevelopmentRegion'), len(custom), ','.join(sorted(check.keys()))))
               sys.exit(1)
           for k in need:
               print('  OK %s = %s' % (k, check[k]))
