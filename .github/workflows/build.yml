@@ -1,66 +1,65 @@
 name: 构建轻册原生版 IPA
 on:
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: 解压工程
-        run: tar xzf qingce_source.tar.gz -C .
+      - name: 解压工程并定位项目根目录
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f qingce_source.tar.gz || {
+            echo "::error::仓库根目录缺少 qingce_source.tar.gz"
+            exit 1
+          }
+          tar xzf qingce_source.tar.gz -C .
+          PROJECT_FILE="$(find "$GITHUB_WORKSPACE" -type f -name project.yml -not -path '*/.git/*' -print -quit)"
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "::error::解压后找不到 project.yml"
+            find "$GITHUB_WORKSPACE" -maxdepth 5 -type f | head -200
+            exit 1
+          fi
+          PROJECT_ROOT="$(dirname "$PROJECT_FILE")"
+          echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
+          echo "项目根目录：$PROJECT_ROOT"
+          test -f "$PROJECT_ROOT/QingCeNative/LaunchScreen.storyboard"
+          test -f "$PROJECT_ROOT/QingCeNative/Info.plist"
 
       - name: 修复启动屏(全屏适配)
+        shell: bash
         run: |
-          cat > QingCeNative/LaunchScreen.storyboard <<'STORYBOARD'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22154" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="01J-lp-oVM">
-              <dependencies>
-                  <deployment identifier="iOS"/>
-                  <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22130"/>
-                  <capability name="Safe area layout guides" minToolsVersion="9.0"/>
-                  <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
-              </dependencies>
-              <scenes>
-                  <scene sceneID="EHf-IW-A2E">
-                      <objects>
-                          <viewController id="01J-lp-oVM" sceneMemberID="viewController">
-                              <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
-                                  <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
-                                  <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
-                                  <color key="backgroundColor" red="0.98431372549019602" green="0.98039215686274506" blue="0.96862745098039216" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
-                                  <viewLayoutGuide key="safeArea" id="6Tk-OE-BBY"/>
-                              </view>
-                          </viewController>
-                          <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
-                      </objects>
-                      <point key="canvasLocation" x="53" y="375"/>
-                  </scene>
-              </scenes>
-          </document>
-          STORYBOARD
+          set -euo pipefail
+          cd "$PROJECT_ROOT"
+          test -f QingCeNative/LaunchScreen.storyboard
           python3 - <<'PY'
           import plistlib
-          p='QingCeNative/Info.plist'
-          with open(p,'rb') as f: d=plistlib.load(f)
-          d.pop('UILaunchScreen',None)
-          d['UILaunchStoryboardName']='LaunchScreen'
-          with open(p,'wb') as f: plistlib.dump(d,f,fmt=plistlib.FMT_XML)
-          q='project.yml'
-          s=open(q).read()
-          if 'LaunchScreen.storyboard' not in s:
-              s=s.replace('    sources:\n','    sources:\n      - path: QingCeNative/LaunchScreen.storyboard\n        buildPhase: resources\n',1)
-              open(q,'w').write(s)
-          print('启动屏已改为 LaunchScreen.storyboard (全屏)')
+          p = 'QingCeNative/Info.plist'
+          with open(p, 'rb') as f:
+              d = plistlib.load(f)
+          d.pop('UILaunchScreen', None)
+          d['UILaunchStoryboardName'] = 'LaunchScreen'
+          with open(p, 'wb') as f:
+              plistlib.dump(d, f, fmt=plistlib.FMT_XML)
+          print('启动屏已配置为 LaunchScreen.storyboard')
           PY
           cp QingCeNative/Info.plist custom_info_backup.plist
-          echo "===== 已备份干净的自定义 Info.plist: $(grep -c '<key>' custom_info_backup.plist) 键 ====="
+          echo "===== 已备份自定义 Info.plist: $(grep -c '<key>' custom_info_backup.plist) 键 ====="
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
 
       - name: 生成工程并编译
+        shell: bash
         run: |
+          set -euo pipefail
+          cd "$PROJECT_ROOT"
+          mkdir -p "$GITHUB_WORKSPACE/build-output"
+          trap 'if [ -f build.log ]; then cp -f build.log "$GITHUB_WORKSPACE/build-output/build.log"; fi' EXIT
+
           xcodegen generate
           set +e
           xcodebuild -project QingCeNative.xcodeproj -scheme QingCeNative \
@@ -71,59 +70,71 @@ jobs:
             > build.log 2>&1
           RC=$?
           set -e
+
           echo "===== xcodebuild RC=$RC ====="
           grep -iE "error:|fatal error" build.log | head -40 | while IFS= read -r line; do
             echo "::error::${line}"
           done || true
-          if [ $RC -ne 0 ]; then
+          if [ "$RC" -ne 0 ]; then
             echo "===== 编译失败，日志尾部 ====="
             tail -200 build.log
-            exit $RC
+            exit "$RC"
           fi
-          APP=$(find build/DerivedData/Build/Products -name "*.app" -type d | head -1)
+
+          APP="$(find build/DerivedData/Build/Products -name '*.app' -type d -print -quit)"
           echo "===== 产物路径: $APP ====="
           if [ -z "$APP" ]; then
             echo "::error::未找到 .app 编译产物"
             exit 1
           fi
+
           echo "===== 强制合并自定义 Info.plist 键到最终产物并校验 ====="
           APP_PLIST="$APP/Info.plist" python3 - <<'PY'
           import plistlib, os, sys
-          # 只从编译前备份的干净 plist 读取自定义键，避免 xcodebuild 原地改写源 plist
-          src='custom_info_backup.plist'
-          dst=os.environ['APP_PLIST']
-          with open(src,'rb') as f: custom=plistlib.load(f)
-          with open(dst,'rb') as f: built=plistlib.load(f)
+          src = 'custom_info_backup.plist'
+          dst = os.environ['APP_PLIST']
+          with open(src, 'rb') as f:
+              custom = plistlib.load(f)
+          with open(dst, 'rb') as f:
+              built = plistlib.load(f)
           print('  合并前: backup=%d 键, dst=%d 键' % (len(custom), len(built)))
           print('  合并前 backup 含照片键: %s' % ('NSPhotoLibraryAddUsageDescription' in custom))
-          merged=0
-          for k,v in custom.items():
-              if isinstance(v,str) and '$(' in v:
-                  continue  # 保留 Xcode 已展开的构建变量键（可执行名/Bundle ID）
-              if built.get(k)!=v:
-                  built[k]=v; merged+=1
-          # 关键键兜底：即使备份异常也强制写入
-          built['NSPhotoLibraryAddUsageDescription']='用于把轻册生成的长图保存到相册'
-          built['NSPhotoLibraryUsageDescription']='用于读取相册以便把轻册生成的长图保存到相册'
-          built['UILaunchStoryboardName']='LaunchScreen'
-          built['CFBundleDevelopmentRegion']='zh_CN'
-          built['CFBundleLocalizations']=['zh_CN','zh-Hans']
-          built['CFBundleDisplayName']='轻册'
+          merged = 0
+          for k, v in custom.items():
+              if isinstance(v, str) and '$(' in v:
+                  continue
+              if built.get(k) != v:
+                  built[k] = v
+                  merged += 1
+          built['NSPhotoLibraryAddUsageDescription'] = '用于把轻册生成的长图保存到相册'
+          built['NSPhotoLibraryUsageDescription'] = '用于读取相册以便把轻册生成的长图保存到相册'
+          built['UILaunchStoryboardName'] = 'LaunchScreen'
+          built['CFBundleDevelopmentRegion'] = 'zh_CN'
+          built['CFBundleLocalizations'] = ['zh_CN', 'zh-Hans']
+          built['CFBundleDisplayName'] = '轻册'
           built.pop('UILaunchScreen', None)
-          with open(dst,'wb') as f: plistlib.dump(built,f,fmt=plistlib.FMT_XML)
-          with open(dst,'rb') as f: check=plistlib.load(f)
+          with open(dst, 'wb') as f:
+              plistlib.dump(built, f, fmt=plistlib.FMT_XML)
+          with open(dst, 'rb') as f:
+              check = plistlib.load(f)
           print('  合并/修正 %d 个自定义键，回读校验 %d 键' % (merged, len(check)))
-          need=['NSPhotoLibraryAddUsageDescription','NSPhotoLibraryUsageDescription',
-                'UILaunchStoryboardName','CFBundleDevelopmentRegion']
-          miss=[k for k in need if not check.get(k)]
-          if miss or check.get('CFBundleDevelopmentRegion')!='zh_CN':
+          need = [
+              'NSPhotoLibraryAddUsageDescription',
+              'NSPhotoLibraryUsageDescription',
+              'UILaunchStoryboardName',
+              'CFBundleDevelopmentRegion'
+          ]
+          miss = [k for k in need if not check.get(k)]
+          if miss or check.get('CFBundleDevelopmentRegion') != 'zh_CN':
               print('::error::最终 .app/Info.plist 校验失败: 缺键=%s, zh_CN=%s, backup=%d键, 实际键=%s'
                     % (','.join(miss), check.get('CFBundleDevelopmentRegion'), len(custom), ','.join(sorted(check.keys()))))
               sys.exit(1)
           for k in need:
               print('  OK %s = %s' % (k, check[k]))
           PY
-          mkdir -p Payload && cp -R "$APP" Payload/
+
+          mkdir -p Payload
+          cp -R "$APP" Payload/
           zip -qr qingce_unsigned.ipa Payload
           SIZE=$(stat -f%z qingce_unsigned.ipa)
           echo "===== IPA 大小: $SIZE 字节 ====="
@@ -132,18 +143,19 @@ jobs:
             tail -100 build.log
             exit 1
           fi
+          cp -f qingce_unsigned.ipa "$GITHUB_WORKSPACE/build-output/qingce_unsigned.ipa"
           ls -lh qingce_unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: 编译日志
-          path: build.log
+          path: build-output/build.log
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: success()
         with:
           name: qingce_unsigned_ipa
-          path: qingce_unsigned.ipa
+          path: build-output/qingce_unsigned.ipa
           if-no-files-found: error
